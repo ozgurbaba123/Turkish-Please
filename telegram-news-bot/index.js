@@ -218,6 +218,27 @@ function cleanTitle(title) {
   return (title || '').replace(/\s*-\s*[^-]+$/, '').trim() || title;
 }
 
+// Haber son dakika mı? Feed adı veya başlık kontrol edilir
+const SON_DAKIKA_KEYWORDS = ['son dakika', 'acil', 'flaş', 'flash', 'breaking'];
+
+function isSonDakika(title, feed) {
+  const lowerTitle = (title || '').toLowerCase();
+  const lowerLabel = (feed.label || '').toLowerCase();
+  return (
+    lowerLabel.includes('son dakika') ||
+    SON_DAKIKA_KEYWORDS.some((kw) => lowerTitle.includes(kw))
+  );
+}
+
+async function tryPin(messageId) {
+  try {
+    await bot.pinChatMessage(CHANNEL_ID, messageId, { disable_notification: false });
+    console.log(`📌 Mesaj sabitlendi (id: ${messageId})`);
+  } catch (err) {
+    console.error(`⚠️ Sabitleme başarısız: ${err.message}`);
+  }
+}
+
 // Eşleşen filtreleri etiket olarak göster
 function matchedTags(title, description, filters) {
   const text = `${title} ${description}`.toLowerCase();
@@ -281,9 +302,16 @@ async function publishNextNews() {
     ? new Date(item.pubDate).toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul' })
     : '';
 
+  const sonDakika = isSonDakika(title, feed);
+  const feedLabel = sonDakika
+    ? feed.label.replace('🗞', '🚨').replace('📺', '🚨')
+    : feed.label;
+
   // Kanala yayınla
+  let sentMsg = null;
+
   if (feed.type === 'google') {
-    let text = `${feed.label}\n\n📰 ${title}\n\n`;
+    let text = `${feedLabel}\n\n📰 ${title}\n\n`;
     if (description?.length > 10) {
       text += `${description.length > 250 ? description.slice(0, 250) + '...' : description}\n\n`;
     }
@@ -291,14 +319,14 @@ async function publishNextNews() {
     text += `📡 Kaynak: ${feed.source}\n\n🔗 ${url}`;
 
     try {
-      await bot.sendMessage(CHANNEL_ID, text, { disable_web_page_preview: false });
+      sentMsg = await bot.sendMessage(CHANNEL_ID, text, { disable_web_page_preview: false });
       console.log(`✅ [${feed.source}] ${title.slice(0, 50)}`);
     } catch (err) {
       console.error(`❌ Gönderme hatası: ${err.message}`);
     }
   } else {
     const media = extractMedia(item);
-    let caption = `${feed.label}\n\n📰 *${escapeMarkdown(title)}*\n\n`;
+    let caption = `${feedLabel}\n\n📰 *${escapeMarkdown(title)}*\n\n`;
     if (description?.length > 10) {
       const short = description.length > 300 ? description.slice(0, 300) + '...' : description;
       caption += `${escapeMarkdown(short)}\n\n`;
@@ -310,15 +338,15 @@ async function publishNextNews() {
     try {
       if (media.type === 'video') {
         console.log(`🎬 Video bulundu: ${media.url.slice(0, 60)}`);
-        await bot.sendVideo(CHANNEL_ID, media.url, {
+        sentMsg = await bot.sendVideo(CHANNEL_ID, media.url, {
           caption,
           parse_mode: 'MarkdownV2',
           supports_streaming: true,
         });
       } else if (media.type === 'image') {
-        await bot.sendPhoto(CHANNEL_ID, media.url, { caption, parse_mode: 'MarkdownV2' });
+        sentMsg = await bot.sendPhoto(CHANNEL_ID, media.url, { caption, parse_mode: 'MarkdownV2' });
       } else {
-        await bot.sendMessage(CHANNEL_ID, caption, {
+        sentMsg = await bot.sendMessage(CHANNEL_ID, caption, {
           parse_mode: 'MarkdownV2',
           disable_web_page_preview: false,
         });
@@ -326,23 +354,28 @@ async function publishNextNews() {
       console.log(`✅ [${feed.source}] [${media.type || 'metin'}] ${title.slice(0, 50)}`);
     } catch (err) {
       console.error(`❌ Gönderme hatası (${media.type}): ${err.message}`);
-      // Video/resim yüklenemezse düz metin dene
       try {
-        await bot.sendMessage(CHANNEL_ID, caption, {
+        sentMsg = await bot.sendMessage(CHANNEL_ID, caption, {
           parse_mode: 'MarkdownV2',
           disable_web_page_preview: false,
         });
         console.log(`✅ [${feed.source}] Düz metin olarak yayınlandı.`);
       } catch (err2) {
         try {
-          await bot.sendMessage(
+          sentMsg = await bot.sendMessage(
             CHANNEL_ID,
-            `${feed.label}\n\n📰 ${title}\n\n📡 ${feed.source}\n🔗 ${url}`,
+            `${feedLabel}\n\n📰 ${title}\n\n📡 ${feed.source}\n🔗 ${url}`,
             { disable_web_page_preview: false }
           );
         } catch {}
       }
     }
+  }
+
+  // Son dakika ise sabitle
+  if (sonDakika && sentMsg?.message_id) {
+    console.log(`🚨 Son dakika haberi tespit edildi, sabitleniyor...`);
+    await tryPin(sentMsg.message_id);
   }
 
   // Filtresi olan kullanıcılara DM gönder
