@@ -54,7 +54,18 @@ CHANNEL_ID=@MuhalifGazete_Bot
 
 ## Bot Komutları
 
-- `/start` — Merhaba
+**Genel:**
+- `/start` — Merhaba ve yardım menüsü
 - `/haber` — Anında haber yayınla
-- `/durum` — Bot durumu
+- `/durum` — Bot durumu ve istatistikler
 - `/kaynaklar` — Aktif kaynaklar
+
+**Kişisel Filtre (DM):**
+- `/filtre ekle ekonomi` — "ekonomi" kelimesi geçen haberler DM olarak gelsin
+- `/filtre ekle galatasaray` — Galatasaray haberleri DM olarak gelsin
+- `/filtre sil ekonomi` — Filtreyi kaldır
+- `/filtrelerim` — Aktif filtrelerimi listele
+- `/filtre temizle` — Tüm filtreleri sil
+
+Filtre sistemi kullanıcı başına çalışır. Her kullanıcı istediği kelimeyi ekleyebilir.
+Kullanıcı verileri `users.json` dosyasına kaydedilir (Railway restart'ta silinmez).

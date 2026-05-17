@@ -1,15 +1,21 @@
 import TelegramBot from 'node-telegram-bot-api';
 import RssParser from 'rss-parser';
 import * as dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 
 dotenv.config();
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const USERS_FILE = path.join(__dirname, 'users.json');
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const CHANNEL_ID = process.env.CHANNEL_ID || '@MuhalifGazete_Bot';
 const INTERVAL_MS = 90 * 1000; // 1.5 dakika
 
 if (!BOT_TOKEN) {
-  console.error('❌ BOT_TOKEN eksik! Lütfen .env dosyasına ekleyin.');
+  console.error('❌ BOT_TOKEN eksik!');
   process.exit(1);
 }
 
@@ -30,8 +36,63 @@ const parser = new RssParser({
   },
 });
 
-// RSS kaynakları
-// type: 'direct' → resim RSS'den gelir, type: 'google' → Telegram link önizlemesiyle resim gösterilir
+// ─── Kullanıcı Filtre Yönetimi ───────────────────────────────────────────────
+
+function loadUsers() {
+  try {
+    if (fs.existsSync(USERS_FILE)) {
+      return JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
+    }
+  } catch {}
+  return {};
+}
+
+function saveUsers(users) {
+  fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2));
+}
+
+// { chatId: { name, filters: ['ekonomi', 'spor', ...] } }
+let users = loadUsers();
+
+function getUser(chatId) {
+  if (!users[chatId]) users[chatId] = { name: '', filters: [] };
+  return users[chatId];
+}
+
+function addFilter(chatId, keyword) {
+  const user = getUser(chatId);
+  const kw = keyword.toLowerCase().trim();
+  if (!kw) return false;
+  if (user.filters.includes(kw)) return false; // zaten var
+  user.filters.push(kw);
+  saveUsers(users);
+  return true;
+}
+
+function removeFilter(chatId, keyword) {
+  const user = getUser(chatId);
+  const kw = keyword.toLowerCase().trim();
+  const idx = user.filters.indexOf(kw);
+  if (idx === -1) return false;
+  user.filters.splice(idx, 1);
+  saveUsers(users);
+  return true;
+}
+
+function clearFilters(chatId) {
+  getUser(chatId).filters = [];
+  saveUsers(users);
+}
+
+// Haber başlığı ve açıklaması kullanıcının filtrelerinden biriyle eşleşiyor mu?
+function matchesFilters(title, description, filters) {
+  if (!filters || filters.length === 0) return false;
+  const text = `${title} ${description}`.toLowerCase();
+  return filters.some((kw) => text.includes(kw));
+}
+
+// ─── RSS Kaynakları ──────────────────────────────────────────────────────────
+
 const RSS_FEEDS = [
   {
     url: 'https://news.google.com/rss/search?q=site:sozcu.com.tr&hl=tr&gl=TR&ceid=TR:tr',
@@ -95,10 +156,10 @@ const RSS_FEEDS = [
   },
 ];
 
-// Daha önce yayınlanan haberleri takip et
 const publishedUrls = new Set();
-
 let currentFeedIndex = 0;
+
+// ─── Yardımcı Fonksiyonlar ───────────────────────────────────────────────────
 
 function extractImage(item) {
   if (item.mediaContent?.$?.url) return item.mediaContent.$.url;
@@ -106,12 +167,9 @@ function extractImage(item) {
   if (item.enclosure?.url) return item.enclosure.url;
   if (item['media:content']?.$?.url) return item['media:content'].$.url;
   if (item['media:thumbnail']?.$?.url) return item['media:thumbnail'].$.url;
-
   const content = item.content || item['content:encoded'] || item.summary || '';
-  const imgMatch = content.match(/<img[^>]+src=["']([^"']+)["']/i);
-  if (imgMatch) return imgMatch[1];
-
-  return null;
+  const m = content.match(/<img[^>]+src=["']([^"']+)["']/i);
+  return m ? m[1] : null;
 }
 
 async function fetchFeed(feed) {
@@ -119,7 +177,7 @@ async function fetchFeed(feed) {
     const result = await parser.parseURL(feed.url);
     return result.items || [];
   } catch (err) {
-    console.error(`❌ RSS çekme hatası (${feed.source}): ${err.message}`);
+    console.error(`❌ RSS hatası (${feed.source}): ${err.message}`);
     return [];
   }
 }
@@ -130,36 +188,64 @@ function escapeMarkdown(text) {
 }
 
 function cleanTitle(title) {
-  // Google News'den gelen başlıklarda " - Kaynak Adı" gibi ekler olabilir, temizle
   return (title || '').replace(/\s*-\s*[^-]+$/, '').trim() || title;
 }
+
+// Eşleşen filtreleri etiket olarak göster
+function matchedTags(title, description, filters) {
+  const text = `${title} ${description}`.toLowerCase();
+  return filters.filter((kw) => text.includes(kw)).map((kw) => `#${kw}`).join(' ');
+}
+
+// ─── Filtre Eşleşince DM Gönder ─────────────────────────────────────────────
+
+async function notifyFilterUsers(title, description, url, feed) {
+  const entries = Object.entries(users);
+  for (const [chatId, userData] of entries) {
+    if (!matchesFilters(title, description, userData.filters)) continue;
+    const tags = matchedTags(title, description, userData.filters);
+    const text =
+      `🔔 Filtre eşleşmesi: ${tags}\n\n` +
+      `${feed.label}\n\n` +
+      `📰 ${cleanTitle(title)}\n\n` +
+      `🔗 ${url}`;
+    try {
+      await bot.sendMessage(chatId, text, { disable_web_page_preview: false });
+    } catch (err) {
+      // Kullanıcı botu engellediyse sessizce geç
+      if (err.message.includes('blocked') || err.message.includes('chat not found')) {
+        delete users[chatId];
+        saveUsers(users);
+      }
+    }
+  }
+}
+
+// ─── Haber Yayınlama ─────────────────────────────────────────────────────────
 
 async function publishNextNews() {
   const feed = RSS_FEEDS[currentFeedIndex];
   currentFeedIndex = (currentFeedIndex + 1) % RSS_FEEDS.length;
 
-  console.log(`📡 ${feed.label} haberleri çekiliyor...`);
+  console.log(`📡 ${feed.label} çekiliyor...`);
   const items = await fetchFeed(feed);
 
   const item = items.find(
     (a) =>
       (a.link || a.guid) &&
       !publishedUrls.has(a.link || a.guid) &&
-      a.title &&
-      a.title.trim().length > 5
+      a.title?.trim().length > 5
   );
 
   if (!item) {
-    console.log(`ℹ️ ${feed.source} için yeni haber yok.`);
+    console.log(`ℹ️ ${feed.source} yeni haber yok.`);
     return;
   }
 
   const url = item.link || item.guid;
   publishedUrls.add(url);
-
   if (publishedUrls.size > 1000) {
-    const firstKey = publishedUrls.values().next().value;
-    publishedUrls.delete(firstKey);
+    publishedUrls.delete(publishedUrls.values().next().value);
   }
 
   const title = cleanTitle(item.title);
@@ -168,33 +254,25 @@ async function publishNextNews() {
     ? new Date(item.pubDate).toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul' })
     : '';
 
+  // Kanala yayınla
   if (feed.type === 'google') {
-    // Google News haberleri: Telegram link önizlemesi resmi otomatik çeker
-    let text = `${feed.label}\n\n`;
-    text += `📰 ${title}\n\n`;
-    if (description && description.length > 10) {
-      const short = description.length > 250 ? description.slice(0, 250) + '...' : description;
-      text += `${short}\n\n`;
+    let text = `${feed.label}\n\n📰 ${title}\n\n`;
+    if (description?.length > 10) {
+      text += `${description.length > 250 ? description.slice(0, 250) + '...' : description}\n\n`;
     }
     if (pubDate) text += `🕐 ${pubDate}\n`;
-    text += `📡 Kaynak: ${feed.source}\n\n`;
-    text += `🔗 ${url}`;
+    text += `📡 Kaynak: ${feed.source}\n\n🔗 ${url}`;
 
     try {
-      await bot.sendMessage(CHANNEL_ID, text, {
-        disable_web_page_preview: false, // Telegram haberin resmini önizleme olarak gösterir
-      });
-      console.log(`✅ [${feed.source}] Yayınlandı: ${title.slice(0, 50)}`);
+      await bot.sendMessage(CHANNEL_ID, text, { disable_web_page_preview: false });
+      console.log(`✅ [${feed.source}] ${title.slice(0, 50)}`);
     } catch (err) {
       console.error(`❌ Gönderme hatası: ${err.message}`);
     }
   } else {
-    // Direkt RSS: resim varsa sendPhoto, yoksa sendMessage
     const imageUrl = extractImage(item);
-
-    let caption = `${feed.label}\n\n`;
-    caption += `📰 *${escapeMarkdown(title)}*\n\n`;
-    if (description && description.length > 10) {
+    let caption = `${feed.label}\n\n📰 *${escapeMarkdown(title)}*\n\n`;
+    if (description?.length > 10) {
       const short = description.length > 300 ? description.slice(0, 300) + '...' : description;
       caption += `${escapeMarkdown(short)}\n\n`;
     }
@@ -204,44 +282,106 @@ async function publishNextNews() {
 
     try {
       if (imageUrl) {
-        await bot.sendPhoto(CHANNEL_ID, imageUrl, {
-          caption,
-          parse_mode: 'MarkdownV2',
-        });
+        await bot.sendPhoto(CHANNEL_ID, imageUrl, { caption, parse_mode: 'MarkdownV2' });
       } else {
         await bot.sendMessage(CHANNEL_ID, caption, {
           parse_mode: 'MarkdownV2',
           disable_web_page_preview: false,
         });
       }
-      console.log(`✅ [${feed.source}] Yayınlandı: ${title.slice(0, 50)}`);
+      console.log(`✅ [${feed.source}] ${title.slice(0, 50)}`);
     } catch (err) {
       console.error(`❌ Gönderme hatası: ${err.message}`);
-      // Yedek: düz metin dene
       try {
-        const plain =
-          `${feed.label}\n\n📰 ${title}\n\n` +
-          `📡 Kaynak: ${feed.source}\n🔗 ${url}`;
-        await bot.sendMessage(CHANNEL_ID, plain, { disable_web_page_preview: false });
-        console.log(`✅ [${feed.source}] Düz metin olarak yayınlandı.`);
-      } catch (err2) {
-        console.error(`❌ Yedek gönderme de başarısız: ${err2.message}`);
-      }
+        await bot.sendMessage(CHANNEL_ID, `${feed.label}\n\n📰 ${title}\n\n📡 ${feed.source}\n🔗 ${url}`, {
+          disable_web_page_preview: false,
+        });
+      } catch {}
     }
   }
+
+  // Filtresi olan kullanıcılara DM gönder
+  await notifyFilterUsers(title, description, url, feed);
 }
 
-// Bot komutları
+// ─── Bot Komutları ────────────────────────────────────────────────────────────
+
 bot.onText(/\/start/, (msg) => {
+  const user = getUser(msg.chat.id);
+  user.name = msg.from?.first_name || '';
+  saveUsers(users);
+
   bot.sendMessage(
     msg.chat.id,
-    '👋 Merhaba! Ben güncel Türk haberlerini takip eden bir botum.\n\n' +
-      '📰 Her 1.5 dakikada bir haber yayınlıyorum.\n\n' +
-      'Komutlar:\n' +
-      '/haber — Şu an haber yayınla\n' +
-      '/durum — Bot durumu\n' +
-      '/kaynaklar — Haber kaynakları'
+    `👋 Merhaba ${user.name}!\n\n` +
+    `Ben güncel Türk haberlerini takip eden bir botum.\n` +
+    `Kanalda her 1.5 dakikada haber yayınlıyorum.\n\n` +
+    `🔔 Kişisel filtre kurarak ilgilendiğin konulardaki haberleri doğrudan buraya alabilirsin!\n\n` +
+    `📌 Komutlar:\n` +
+    `/filtre ekle <kelime> — Filtre ekle\n` +
+    `/filtre sil <kelime> — Filtre sil\n` +
+    `/filtrelerim — Filtrelerimi göster\n` +
+    `/filtre temizle — Tüm filtreleri sil\n` +
+    `/haber — Anında haber yayınla\n` +
+    `/kaynaklar — Haber kaynakları\n` +
+    `/durum — Bot durumu`
   );
+});
+
+// /filtre ekle <kelime>
+bot.onText(/\/filtre ekle (.+)/, (msg, match) => {
+  const keyword = match[1].trim();
+  const added = addFilter(msg.chat.id, keyword);
+  if (added) {
+    bot.sendMessage(
+      msg.chat.id,
+      `✅ "${keyword}" filtresi eklendi!\n\n` +
+      `Artık bu kelimeyi içeren haberler sana otomatik gelecek.\n\n` +
+      `/filtrelerim komutuyla tüm filtrelerini görebilirsin.`
+    );
+  } else {
+    bot.sendMessage(msg.chat.id, `ℹ️ "${keyword}" zaten filtrelerinde var.`);
+  }
+});
+
+// /filtre sil <kelime>
+bot.onText(/\/filtre sil (.+)/, (msg, match) => {
+  const keyword = match[1].trim();
+  const removed = removeFilter(msg.chat.id, keyword);
+  if (removed) {
+    bot.sendMessage(msg.chat.id, `🗑 "${keyword}" filtresi silindi.`);
+  } else {
+    bot.sendMessage(msg.chat.id, `ℹ️ "${keyword}" filtrelerinde bulunamadı.`);
+  }
+});
+
+// /filtre temizle
+bot.onText(/\/filtre temizle/, (msg) => {
+  clearFilters(msg.chat.id);
+  bot.sendMessage(msg.chat.id, '🗑 Tüm filtrelerin temizlendi.');
+});
+
+// /filtrelerim
+bot.onText(/\/filtrelerim/, (msg) => {
+  const user = getUser(msg.chat.id);
+  if (user.filters.length === 0) {
+    bot.sendMessage(
+      msg.chat.id,
+      '📭 Henüz filtre eklemedin.\n\n' +
+      'Örnek:\n' +
+      '/filtre ekle ekonomi\n' +
+      '/filtre ekle deprem\n' +
+      '/filtre ekle galatasaray'
+    );
+  } else {
+    const list = user.filters.map((f, i) => `${i + 1}. ${f}`).join('\n');
+    bot.sendMessage(
+      msg.chat.id,
+      `🔍 Aktif filtrellerin (${user.filters.length} adet):\n\n${list}\n\n` +
+      `Bu kelimeleri içeren haberler sana otomatik gelecek.\n\n` +
+      `Silmek için: /filtre sil <kelime>`
+    );
+  }
 });
 
 bot.onText(/\/haber/, async (msg) => {
@@ -250,13 +390,17 @@ bot.onText(/\/haber/, async (msg) => {
 });
 
 bot.onText(/\/durum/, (msg) => {
+  const totalUsers = Object.keys(users).length;
+  const usersWithFilters = Object.values(users).filter((u) => u.filters.length > 0).length;
   bot.sendMessage(
     msg.chat.id,
     `✅ Bot aktif!\n\n` +
-      `📊 Yayınlanan haber sayısı: ${publishedUrls.size}\n` +
-      `⏱ Yayın aralığı: 1.5 dakika\n` +
-      `📡 Kanal: ${CHANNEL_ID}\n` +
-      `📰 Kaynak sayısı: ${RSS_FEEDS.length}`
+    `📊 Yayınlanan haber: ${publishedUrls.size}\n` +
+    `⏱ Yayın aralığı: 1.5 dakika\n` +
+    `📡 Kanal: ${CHANNEL_ID}\n` +
+    `📰 Kaynak sayısı: ${RSS_FEEDS.length}\n` +
+    `👥 Kayıtlı kullanıcı: ${totalUsers}\n` +
+    `🔔 Filtreli kullanıcı: ${usersWithFilters}`
   );
 });
 
@@ -265,7 +409,8 @@ bot.onText(/\/kaynaklar/, (msg) => {
   bot.sendMessage(msg.chat.id, `📰 Aktif haber kaynakları:\n\n${list}`);
 });
 
-// Başlat
+// ─── Başlat ──────────────────────────────────────────────────────────────────
+
 console.log('🚀 Telegram Haber Botu başlatılıyor...');
 console.log(`📡 Kanal: ${CHANNEL_ID}`);
 console.log(`⏱ Yayın aralığı: ${INTERVAL_MS / 1000} saniye`);
