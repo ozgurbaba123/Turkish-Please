@@ -1,0 +1,16 @@
+{
+  "name": "telegram-news-bot",
+  "version": "1.0.0",
+  "description": "Telegram haber botu - Railway'de çalışır",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js"
+  },
+  "dependencies": {
+    "node-telegram-bot-api": "^0.66.0",
+    "node-fetch": "^3.3.2",
+    "dotenv": "^16.4.5"
+  }
+}
