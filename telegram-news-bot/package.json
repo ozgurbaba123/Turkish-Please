@@ -1,7 +1,7 @@
 {
   "name": "telegram-news-bot",
   "version": "1.0.0",
-  "description": "Telegram haber botu - Railway'de çalışır",
+  "description": "Sözcü ve Cumhuriyet haberlerini Telegram kanalına yayınlayan bot",
   "main": "index.js",
   "type": "module",
   "scripts": {
@@ -9,8 +9,8 @@
     "dev": "node --watch index.js"
   },
   "dependencies": {
+    "dotenv": "^16.4.5",
     "node-telegram-bot-api": "^0.66.0",
-    "node-fetch": "^3.3.2",
-    "dotenv": "^16.4.5"
+    "rss-parser": "^3.13.0"
   }
 }

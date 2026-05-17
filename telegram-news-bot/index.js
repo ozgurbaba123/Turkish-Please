@@ -1,12 +1,11 @@
 import TelegramBot from 'node-telegram-bot-api';
-import fetch from 'node-fetch';
+import RssParser from 'rss-parser';
 import * as dotenv from 'dotenv';
 
 dotenv.config();
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const CHANNEL_ID = process.env.CHANNEL_ID || '@MuhalifGazete_Bot';
-const NEWS_API_KEY = process.env.NEWS_API_KEY;
 const INTERVAL_MS = 90 * 1000; // 1.5 dakika
 
 if (!BOT_TOKEN) {
@@ -14,116 +13,167 @@ if (!BOT_TOKEN) {
   process.exit(1);
 }
 
-if (!NEWS_API_KEY) {
-  console.error('❌ NEWS_API_KEY eksik! Lütfen .env dosyasına ekleyin.');
-  process.exit(1);
-}
-
 const bot = new TelegramBot(BOT_TOKEN, { polling: true });
 
-// Yayınlanan haberleri takip et (tekrar yayınlanmasın)
-const publishedUrls = new Set();
+const parser = new RssParser({
+  customFields: {
+    item: [
+      ['media:content', 'mediaContent', { keepArray: false }],
+      ['media:thumbnail', 'mediaThumbnail', { keepArray: false }],
+      ['enclosure', 'enclosure', { keepArray: false }],
+    ],
+  },
+  timeout: 10000,
+  headers: {
+    'User-Agent': 'Mozilla/5.0 (compatible; NewsBot/1.0)',
+    'Accept': 'application/rss+xml, application/xml, text/xml',
+  },
+});
 
-// Haber kategorileri ve dilleri
-const newsQueries = [
-  { q: 'Türkiye', language: 'tr', label: '🇹🇷 Türkiye' },
-  { q: 'Turkey', language: 'en', label: '🌍 Dünya' },
-  { q: 'technology AI', language: 'en', label: '💻 Teknoloji' },
-  { q: 'sports football', language: 'en', label: '⚽ Spor' },
+// RSS kaynakları
+const RSS_FEEDS = [
+  {
+    url: 'https://www.cumhuriyet.com.tr/rss/son_dakika.xml',
+    label: '🗞 Cumhuriyet | Son Dakika',
+    source: 'Cumhuriyet',
+  },
+  {
+    url: 'https://www.haberturk.com/rss',
+    label: '🗞 HaberTürk | Son Dakika',
+    source: 'HaberTürk',
+  },
+  {
+    url: 'https://www.cumhuriyet.com.tr/rss/4',
+    label: '🌍 Cumhuriyet | Dünya',
+    source: 'Cumhuriyet',
+  },
+  {
+    url: 'https://www.ntv.com.tr/son-dakika.rss',
+    label: '🗞 NTV | Son Dakika',
+    source: 'NTV',
+  },
+  {
+    url: 'https://www.cumhuriyet.com.tr/rss/10',
+    label: '💻 Cumhuriyet | Bilim-Teknoloji',
+    source: 'Cumhuriyet',
+  },
+  {
+    url: 'https://www.cumhuriyet.com.tr/rss/8',
+    label: '⚽ Cumhuriyet | Spor',
+    source: 'Cumhuriyet',
+  },
 ];
 
-let currentCategoryIndex = 0;
+// Daha önce yayınlanan haberleri takip et
+const publishedUrls = new Set();
 
-async function fetchNews(query, language) {
-  const url = `https://newsapi.org/v2/everything?q=${encodeURIComponent(query)}&language=${language}&sortBy=publishedAt&pageSize=10&apiKey=${NEWS_API_KEY}`;
+let currentFeedIndex = 0;
+
+function extractImage(item) {
+  // Farklı RSS formatlarında resim alanları
+  if (item.mediaContent?.$ ?.url) return item.mediaContent.$.url;
+  if (item.mediaThumbnail?.$ ?.url) return item.mediaThumbnail.$.url;
+  if (item.enclosure?.url) return item.enclosure.url;
+  if (item['media:content']?.$ ?.url) return item['media:content'].$.url;
+  if (item['media:thumbnail']?.$ ?.url) return item['media:thumbnail'].$.url;
+
+  // İçerikten resim URL'si çek
+  const content = item.content || item['content:encoded'] || item.summary || '';
+  const imgMatch = content.match(/<img[^>]+src=["']([^"']+)["']/i);
+  if (imgMatch) return imgMatch[1];
+
+  return null;
+}
+
+async function fetchFeed(feed) {
   try {
-    const res = await fetch(url);
-    const data = await res.json();
-    if (data.status !== 'ok') {
-      console.error('NewsAPI hatası:', data.message);
-      return [];
-    }
-    return data.articles || [];
+    const result = await parser.parseURL(feed.url);
+    return result.items || [];
   } catch (err) {
-    console.error('Haber çekme hatası:', err.message);
+    console.error(`❌ RSS çekme hatası (${feed.source}): ${err.message}`);
     return [];
   }
 }
 
-function formatCaption(article, label) {
-  const title = article.title || 'Başlık yok';
-  const description = article.description || '';
-  const source = article.source?.name || 'Bilinmeyen Kaynak';
-  const url = article.url || '';
-  const publishedAt = article.publishedAt
-    ? new Date(article.publishedAt).toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul' })
+function formatCaption(item, feed) {
+  const title = (item.title || 'Başlık yok').trim();
+  const description = (item.contentSnippet || item.summary || '').trim();
+  const link = item.link || item.guid || '';
+  const pubDate = item.pubDate
+    ? new Date(item.pubDate).toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul' })
     : '';
 
-  let caption = `${label}\n\n`;
+  let caption = `${feed.label}\n\n`;
   caption += `📰 *${escapeMarkdown(title)}*\n\n`;
-  if (description) {
-    caption += `${escapeMarkdown(description)}\n\n`;
+
+  if (description && description.length > 10) {
+    const shortDesc = description.length > 300 ? description.slice(0, 300) + '...' : description;
+    caption += `${escapeMarkdown(shortDesc)}\n\n`;
   }
-  caption += `🕐 ${publishedAt}\n`;
-  caption += `📡 Kaynak: ${escapeMarkdown(source)}\n\n`;
-  caption += `🔗 [Haberin tamamını oku](${url})`;
+
+  if (pubDate) caption += `🕐 ${escapeMarkdown(pubDate)}\n`;
+  caption += `📡 Kaynak: ${escapeMarkdown(feed.source)}\n\n`;
+  if (link) caption += `🔗 [Haberin tamamını oku](${link})`;
 
   return caption;
 }
 
 function escapeMarkdown(text) {
   if (!text) return '';
-  return text.replace(/[_*[\]()~`>#+\-=|{}.!\\]/g, '\\$&');
+  return String(text).replace(/[_*[\]()~`>#+\-=|{}.!\\]/g, '\\$&');
 }
 
 async function publishNextNews() {
-  const category = newsQueries[currentCategoryIndex];
-  currentCategoryIndex = (currentCategoryIndex + 1) % newsQueries.length;
+  const feed = RSS_FEEDS[currentFeedIndex];
+  currentFeedIndex = (currentFeedIndex + 1) % RSS_FEEDS.length;
 
-  console.log(`📡 ${category.label} haberleri çekiliyor...`);
-  const articles = await fetchNews(category.q, category.language);
+  console.log(`📡 ${feed.label} haberleri çekiliyor...`);
+  const items = await fetchFeed(feed);
 
   // Daha önce yayınlanmamış ilk haberi bul
-  const article = articles.find(
-    (a) => a.url && !publishedUrls.has(a.url) && a.title && !a.title.includes('[Removed]')
+  const item = items.find(
+    (a) =>
+      (a.link || a.guid) &&
+      !publishedUrls.has(a.link || a.guid) &&
+      a.title &&
+      a.title.trim().length > 5
   );
 
-  if (!article) {
-    console.log('ℹ️ Yeni haber bulunamadı, sonraki döngüde tekrar deneniyor.');
+  if (!item) {
+    console.log(`ℹ️ ${feed.source} için yeni haber yok, sonraki kaynağa geçiliyor.`);
     return;
   }
 
-  publishedUrls.add(article.url);
+  const url = item.link || item.guid;
+  publishedUrls.add(url);
 
   // Sınırsız büyümesini önle
-  if (publishedUrls.size > 500) {
+  if (publishedUrls.size > 1000) {
     const firstKey = publishedUrls.values().next().value;
     publishedUrls.delete(firstKey);
   }
 
-  const caption = formatCaption(article, category.label);
+  const imageUrl = extractImage(item);
+  const caption = formatCaption(item, feed);
 
   try {
-    if (article.urlToImage) {
-      // Resimli haber gönder
-      await bot.sendPhoto(CHANNEL_ID, article.urlToImage, {
+    if (imageUrl) {
+      await bot.sendPhoto(CHANNEL_ID, imageUrl, {
         caption: caption,
         parse_mode: 'MarkdownV2',
-        // Yorumlar için discussion grubu gerekli - kanal ayarlarından eklenebilir
       });
     } else {
-      // Resim yoksa sadece metin gönder
       await bot.sendMessage(CHANNEL_ID, caption, {
         parse_mode: 'MarkdownV2',
         disable_web_page_preview: false,
       });
     }
-    console.log(`✅ Haber yayınlandı: ${article.title?.slice(0, 60)}...`);
+    console.log(`✅ Yayınlandı [${feed.source}]: ${item.title?.slice(0, 60)}`);
   } catch (err) {
-    console.error('Telegram gönderme hatası:', err.message);
+    console.error(`❌ Telegram gönderme hatası: ${err.message}`);
 
     // Resim yüklenemezse düz metin dene
-    if (err.message.includes('photo')) {
+    if (imageUrl && (err.message.includes('photo') || err.message.includes('PHOTO'))) {
       try {
         await bot.sendMessage(CHANNEL_ID, caption, {
           parse_mode: 'MarkdownV2',
@@ -131,7 +181,18 @@ async function publishNextNews() {
         });
         console.log('✅ Haber (resiz) yayınlandı.');
       } catch (err2) {
-        console.error('Metin gönderme de başarısız:', err2.message);
+        // MarkdownV2 de tutmuyorsa düz metin gönder
+        try {
+          const plainCaption =
+            `${feed.label}\n\n` +
+            `📰 ${item.title}\n\n` +
+            `📡 Kaynak: ${feed.source}\n` +
+            `🔗 ${item.link || ''}`;
+          await bot.sendMessage(CHANNEL_ID, plainCaption);
+          console.log('✅ Haber (düz metin) yayınlandı.');
+        } catch (err3) {
+          console.error('❌ Tüm gönderme denemeleri başarısız:', err3.message);
+        }
       }
     }
   }
@@ -141,16 +202,17 @@ async function publishNextNews() {
 bot.onText(/\/start/, (msg) => {
   bot.sendMessage(
     msg.chat.id,
-    '👋 Merhaba! Ben bir haber botuyum.\n\n' +
-      'Her 1.5 dakikada bir güncel haberler yayınlıyorum.\n\n' +
+    '👋 Merhaba! Ben Cumhuriyet, HaberTürk ve NTV haberlerini takip eden bir botum.\n\n' +
+      '📰 Her 1.5 dakikada bir güncel haber yayınlıyorum.\n\n' +
       'Komutlar:\n' +
       '/haber - Şu an haber yayınla\n' +
-      '/durum - Bot durumu'
+      '/durum - Bot durumu\n' +
+      '/kaynaklar - Haber kaynakları'
   );
 });
 
 bot.onText(/\/haber/, async (msg) => {
-  await bot.sendMessage(msg.chat.id, '📰 Haber yayınlanıyor...');
+  await bot.sendMessage(msg.chat.id, '📰 Haber çekiliyor...');
   await publishNextNews();
 });
 
@@ -160,18 +222,23 @@ bot.onText(/\/durum/, (msg) => {
     `✅ Bot aktif!\n\n` +
       `📊 Yayınlanan haber sayısı: ${publishedUrls.size}\n` +
       `⏱ Yayın aralığı: 1.5 dakika\n` +
-      `📡 Kanal: ${CHANNEL_ID}`
+      `📡 Kanal: ${CHANNEL_ID}\n` +
+      `📰 Kaynak sayısı: ${RSS_FEEDS.length}`
   );
 });
 
-// İlk haberi hemen yayınla
+bot.onText(/\/kaynaklar/, (msg) => {
+  const list = RSS_FEEDS.map((f, i) => `${i + 1}. ${f.label}`).join('\n');
+  bot.sendMessage(msg.chat.id, `📰 Aktif haber kaynakları:\n\n${list}`);
+});
+
+// Başlat
 console.log('🚀 Telegram Haber Botu başlatılıyor...');
 console.log(`📡 Kanal: ${CHANNEL_ID}`);
 console.log(`⏱ Yayın aralığı: ${INTERVAL_MS / 1000} saniye`);
+console.log(`📰 Kaynaklar: Sözcü, Cumhuriyet`);
 
 publishNextNews();
-
-// Periyodik haber yayını
 setInterval(publishNextNews, INTERVAL_MS);
 
-console.log('✅ Bot çalışıyor! Her 1.5 dakikada bir haber yayınlanacak.');
+console.log('✅ Bot çalışıyor!');
