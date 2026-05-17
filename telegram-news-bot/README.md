@@ -26,7 +26,7 @@ Sözcü, Halk TV, KRT TV, Now TV, Cumhuriyet, HaberTürk ve NTV haberlerini her 
 
 ```
 BOT_TOKEN=7989463299:AAGJMZ_AGcDEhy1Ikcbb9AsM7Y7VX4r2cSY
-CHANNEL_ID=@MuhalifGazete_Bot
+CHANNEL_ID=@muhalif_gazete
 ```
 
 4. Deploy — bot otomatik başlar!

@@ -11,7 +11,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const USERS_FILE = path.join(__dirname, 'users.json');
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
-const CHANNEL_ID = process.env.CHANNEL_ID || '@MuhalifGazete_Bot';
+const CHANNEL_ID = process.env.CHANNEL_ID || '@muhalif_gazete';
 const INTERVAL_MS = 90 * 1000; // 1.5 dakika
 
 if (!BOT_TOKEN) {
