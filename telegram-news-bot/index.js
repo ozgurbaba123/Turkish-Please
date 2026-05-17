@@ -161,15 +161,42 @@ let currentFeedIndex = 0;
 
 // ─── Yardımcı Fonksiyonlar ───────────────────────────────────────────────────
 
-function extractImage(item) {
-  if (item.mediaContent?.$?.url) return item.mediaContent.$.url;
-  if (item.mediaThumbnail?.$?.url) return item.mediaThumbnail.$.url;
-  if (item.enclosure?.url) return item.enclosure.url;
-  if (item['media:content']?.$?.url) return item['media:content'].$.url;
-  if (item['media:thumbnail']?.$?.url) return item['media:thumbnail'].$.url;
+const VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/ogg', 'video/avi', 'video/quicktime'];
+
+function isVideoType(mimeType) {
+  return VIDEO_TYPES.some((t) => String(mimeType || '').toLowerCase().startsWith(t.split('/')[0] + '/'));
+}
+
+// Medya tipini ve URL'yi döndürür: { type: 'video'|'image'|null, url: string|null }
+function extractMedia(item) {
+  // enclosure (RSS standart eki) — video mı, resim mi kontrol et
+  if (item.enclosure?.url) {
+    const mime = item.enclosure.type || '';
+    if (isVideoType(mime)) return { type: 'video', url: item.enclosure.url };
+    if (mime.startsWith('image/')) return { type: 'image', url: item.enclosure.url };
+  }
+
+  // media:content
+  const mc = item.mediaContent || item['media:content'];
+  if (mc?.$?.url) {
+    const mime = mc.$.type || mc.$.medium || '';
+    if (isVideoType(mime) || mime === 'video') return { type: 'video', url: mc.$.url };
+    return { type: 'image', url: mc.$.url };
+  }
+
+  // media:thumbnail
+  const mt = item.mediaThumbnail || item['media:thumbnail'];
+  if (mt?.$?.url) return { type: 'image', url: mt.$.url };
+
+  // HTML içeriğinden video veya resim çek
   const content = item.content || item['content:encoded'] || item.summary || '';
-  const m = content.match(/<img[^>]+src=["']([^"']+)["']/i);
-  return m ? m[1] : null;
+  const videoMatch = content.match(/<(?:video|source)[^>]+src=["']([^"']+\.(?:mp4|webm|ogg))["']/i);
+  if (videoMatch) return { type: 'video', url: videoMatch[1] };
+
+  const imgMatch = content.match(/<img[^>]+src=["']([^"']+)["']/i);
+  if (imgMatch) return { type: 'image', url: imgMatch[1] };
+
+  return { type: null, url: null };
 }
 
 async function fetchFeed(feed) {
@@ -270,7 +297,7 @@ async function publishNextNews() {
       console.error(`❌ Gönderme hatası: ${err.message}`);
     }
   } else {
-    const imageUrl = extractImage(item);
+    const media = extractMedia(item);
     let caption = `${feed.label}\n\n📰 *${escapeMarkdown(title)}*\n\n`;
     if (description?.length > 10) {
       const short = description.length > 300 ? description.slice(0, 300) + '...' : description;
@@ -281,22 +308,40 @@ async function publishNextNews() {
     if (url) caption += `🔗 [Haberin tamamını oku](${url})`;
 
     try {
-      if (imageUrl) {
-        await bot.sendPhoto(CHANNEL_ID, imageUrl, { caption, parse_mode: 'MarkdownV2' });
+      if (media.type === 'video') {
+        console.log(`🎬 Video bulundu: ${media.url.slice(0, 60)}`);
+        await bot.sendVideo(CHANNEL_ID, media.url, {
+          caption,
+          parse_mode: 'MarkdownV2',
+          supports_streaming: true,
+        });
+      } else if (media.type === 'image') {
+        await bot.sendPhoto(CHANNEL_ID, media.url, { caption, parse_mode: 'MarkdownV2' });
       } else {
         await bot.sendMessage(CHANNEL_ID, caption, {
           parse_mode: 'MarkdownV2',
           disable_web_page_preview: false,
         });
       }
-      console.log(`✅ [${feed.source}] ${title.slice(0, 50)}`);
+      console.log(`✅ [${feed.source}] [${media.type || 'metin'}] ${title.slice(0, 50)}`);
     } catch (err) {
-      console.error(`❌ Gönderme hatası: ${err.message}`);
+      console.error(`❌ Gönderme hatası (${media.type}): ${err.message}`);
+      // Video/resim yüklenemezse düz metin dene
       try {
-        await bot.sendMessage(CHANNEL_ID, `${feed.label}\n\n📰 ${title}\n\n📡 ${feed.source}\n🔗 ${url}`, {
+        await bot.sendMessage(CHANNEL_ID, caption, {
+          parse_mode: 'MarkdownV2',
           disable_web_page_preview: false,
         });
-      } catch {}
+        console.log(`✅ [${feed.source}] Düz metin olarak yayınlandı.`);
+      } catch (err2) {
+        try {
+          await bot.sendMessage(
+            CHANNEL_ID,
+            `${feed.label}\n\n📰 ${title}\n\n📡 ${feed.source}\n🔗 ${url}`,
+            { disable_web_page_preview: false }
+          );
+        } catch {}
+      }
     }
   }
 
