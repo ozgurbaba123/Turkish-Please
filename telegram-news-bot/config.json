@@ -1,0 +1,16 @@
+{
+  "intervalMs": 90000,
+  "enabledFeeds": [
+    "sozcu",
+    "halktv",
+    "krttv",
+    "nowtv",
+    "cumhuriyet_sd",
+    "cumhuriyet_du",
+    "cumhuriyet_sp",
+    "cumhuriyet_tk",
+    "haberturk",
+    "ntv"
+  ],
+  "feedIndex": 1
+}
