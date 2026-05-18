@@ -489,23 +489,6 @@ bot.onText(/\/kaynaklar/, (msg) => {
 
 // ─── Başlat ──────────────────────────────────────────────────────────────────
 
-async function registerCommands() {
-  try {
-    await bot.setMyCommands([
-      { command: 'start',          description: '👋 Bota merhaba de ve yardım menüsünü gör' },
-      { command: 'haber',          description: '📰 Şu an bir haber yayınla' },
-      { command: 'filtre_ekle',    description: '🔔 Filtre ekle — örn: /filtre_ekle ekonomi' },
-      { command: 'filtre_sil',     description: '🗑 Filtre sil — örn: /filtre_sil ekonomi' },
-      { command: 'filtrelerim',    description: '📋 Aktif filtrelerimi listele' },
-      { command: 'filtre_temizle', description: '🗑 Tüm filtrelerimi temizle' },
-      { command: 'kaynaklar',      description: '📡 Aktif haber kaynaklarını gör' },
-      { command: 'durum',          description: '📊 Bot durumu ve istatistikler' },
-    ]);
-    console.log('✅ Telegram komut menüsü ayarlandı.');
-  } catch (err) {
-    console.error('⚠️ Komut menüsü ayarlanamadı:', err.message);
-  }
-}
 
 // Telegram slash komutu olarak da çalışsın (alt çizgili versiyon)
 bot.onText(/\/filtre_ekle (.+)/, (msg, match) => {
@@ -541,7 +524,6 @@ console.log(`📡 Kanal: ${CHANNEL_ID}`);
 console.log(`⏱ Yayın aralığı: ${INTERVAL_MS / 1000} saniye`);
 console.log(`📰 Kaynaklar: Sözcü, Halk TV, KRT TV, Now TV, Cumhuriyet, HaberTürk, NTV`);
 
-registerCommands();
 publishNextNews();
 setInterval(publishNextNews, INTERVAL_MS);
 
