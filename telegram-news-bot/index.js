@@ -324,9 +324,18 @@ bot.onText(/\/start/, (msg) => {
   u.name = msg.from?.first_name||'';
   saveUsers();
   bot.sendMessage(msg.chat.id,
-    `👋 Merhaba ${u.name}!\n\n📰 Her ${intervalLabel(config.intervalMs)}'de bir güncel haber yayınlıyorum.\n\n` +
-    `🔔 Filtre kurarak ilgilendiğin konuları takip edebilirsin.\n\n` +
-    `Komutlar:\n/filtre_ekle <kelime>\n/filtre_sil <kelime>\n/filtrelerim\n/filtre_temizle\n/kaynaklar\n/durum` +
+    `👋 Merhaba ${u.name}!\n\n` +
+    `Ben güncel Türk haberlerini takip eden bir botum.\n` +
+    `Kanalda her ${intervalLabel(config.intervalMs)}'de haber yayınlıyorum.\n\n` +
+    `🔔 Kişisel filtre kurarak ilgilendiğin konulardaki haberleri doğrudan buraya alabilirsin!\n\n` +
+    `📌 Komutlar:\n` +
+    `/filtre ekle <kelime> — Filtre ekle\n` +
+    `/filtre sil <kelime> — Filtre sil\n` +
+    `/filtrelerim — Filtrelerimi göster\n` +
+    `/filtre temizle — Tüm filtreleri sil\n` +
+    `/haber — Anında haber yayınla\n` +
+    `/kaynaklar — Haber kaynakları\n` +
+    `/durum — Bot durumu` +
     (isAdmin(msg.chat.id) ? '\n/admin — Yönetici paneli' : '')
   );
 });
@@ -337,8 +346,7 @@ bot.onText(/\/admin/, async (msg) => {
 });
 
 bot.onText(/\/haber/, async (msg) => {
-  if (!isAdmin(msg.chat.id)) return;
-  await bot.sendMessage(msg.chat.id, '📰 Haber yayınlanıyor...');
+  await bot.sendMessage(msg.chat.id, '📰 Haber çekiliyor...');
   await publishNextNews();
 });
 
@@ -390,8 +398,21 @@ bot.onText(/\/filtre_temizle/, (msg) => { clearFilters(msg.chat.id); bot.sendMes
 bot.onText(/\/filtre temizle/, (msg) => { clearFilters(msg.chat.id); bot.sendMessage(msg.chat.id, '🗑 Filtreler temizlendi.'); });
 bot.onText(/\/filtrelerim/,    (msg) => {
   const u = getUser(msg.chat.id);
-  if (!u.filters.length) return bot.sendMessage(msg.chat.id, '📭 Filtre yok.\n\nÖrnek: /filtre_ekle ekonomi');
-  bot.sendMessage(msg.chat.id, `🔍 Filtrellerin:\n\n${u.filters.map((f,i)=>`${i+1}. ${f}`).join('\n')}`);
+  if (!u.filters.length) {
+    return bot.sendMessage(msg.chat.id,
+      '📭 Henüz filtre eklemedin.\n\n' +
+      'Örnek:\n' +
+      '/filtre ekle ekonomi\n' +
+      '/filtre ekle deprem\n' +
+      '/filtre ekle galatasaray'
+    );
+  }
+  const list = u.filters.map((f, i) => `${i + 1}. ${f}`).join('\n');
+  bot.sendMessage(msg.chat.id,
+    `🔍 Aktif filtrelerin (${u.filters.length} adet):\n\n${list}\n\n` +
+    `Bu kelimeleri içeren haberler sana otomatik gelecek.\n\n` +
+    `Silmek için: /filtre sil <kelime>`
+  );
 });
 
 // ─── Admin Panel Callback'leri ────────────────────────────────────────────────
