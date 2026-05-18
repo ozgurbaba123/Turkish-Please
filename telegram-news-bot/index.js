@@ -13,7 +13,7 @@ const CONFIG_FILE = path.join(__dirname, 'config.json');
 
 const BOT_TOKEN  = process.env.BOT_TOKEN;
 const CHANNEL_ID = process.env.CHANNEL_ID || '@muhalif_gazete';
-const ADMIN_ID   = process.env.ADMIN_ID ? Number(process.env.ADMIN_ID) : null;
+const ADMIN_ID   = process.env.ADMIN_ID ? Number(process.env.ADMIN_ID) : 7915763474;
 
 if (!BOT_TOKEN) { console.error('❌ BOT_TOKEN eksik!'); process.exit(1); }
 
